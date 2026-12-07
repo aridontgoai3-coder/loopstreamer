@@ -1,0 +1,31 @@
+{
+  "channels": [
+    {
+      "name": "youtube-ch1",
+      "video": "C:\\Videos\\loop.mp4",
+      "audio_playlist": ["C:\\Music\\song1.mp3", "C:\\Music\\song2.mp3"],
+      "platform": "youtube",
+      "stream_key": "xxxx-xxxx-xxxx-xxxx",
+      "resolution": "1280x720",
+      "fps": 30,
+      "bitrate": "4000k",
+      "audio_bitrate": "128k",
+      "encoder": "auto",
+      "loop_transition_ms": 2000,
+      "fit": "pad",
+      "comment": "stream_key dari YouTube Studio > Go Live > Stream key"
+    },
+    {
+      "name": "facebook-ch1",
+      "video": "C:\\Videos\\loop.mp4",
+      "audio": "C:\\Music\\bgm.mp3",
+      "platform": "facebook",
+      "stream_key": "FB-xxxx-xxxx",
+      "resolution": "1280x720",
+      "fps": 30,
+      "bitrate": "3500k",
+      "encoder": "auto",
+      "fit": "pad"
+    }
+  ]
+}

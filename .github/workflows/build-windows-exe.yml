@@ -1,0 +1,56 @@
+name: build-windows-exe
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:      # bisa trigger manual dari tab Actions
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build exe
+        run: python -m PyInstaller --clean --noconfirm loopstreamer.spec
+
+      - name: Download ffmpeg (portable, essentials)
+        shell: pwsh
+        run: |
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          $bin = Get-ChildItem -Path ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $probe = Get-ChildItem -Path ffmpeg_tmp -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $bin.FullName    dist\ffmpeg.exe
+          Copy-Item $probe.FullName  dist\ffprobe.exe
+
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          Copy-Item channels.example.json dist\channels.example.json
+          Copy-Item README.md            dist\README.md
+          Copy-Item run.bat              dist\run.bat
+          Compress-Archive -Path dist\* -DestinationPath loopstreamer-win-portable.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: loopstreamer-win-portable
+          path: loopstreamer-win-portable.zip
+
+      - name: Release (kalau tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: loopstreamer-win-portable.zip
