@@ -1,23 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
 # loopstreamer.spec — PyInstaller build config
-# Build: pyinstaller loopstreamer.spec
-# Output: dist/loopstreamer(.exe)
+# Build: pyinstaller --clean --noconfirm loopstreamer.spec
+# Output: dist/loopstreamer.exe (Windows) / dist/loopstreamer (Linux)
 
 import sys, os
-from PyInstaller.utils.hooks import collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 
+hidden = []
+hidden += collect_submodules('customtkinter')   # GUI butuh semua submodul
+hidden += collect_submodules('darkdetect')
+
 a = Analysis(
-    ['loopstreamer.py'],
-    pathex=[],
-    binaries=[],                      # ffmpeg di-bundle terpisah (lihat build script)
-    datas=[],
-    hiddenimports=[],
+    ['loopstreamer_launcher.py'],     # entry: GUI kalau dobel-klik, CLI kalau ada argumen
+    pathex=['.'],
+    binaries=[],
+    datas=collect_data_files('customtkinter'),   # bundle theme JSON milik customtkinter
+    hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'unittest', 'pydoc', 'test'],
+    excludes=['unittest', 'pydoc', 'test', 'pytest'],   # JANGAN exclude tkinter/customtkinter
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
@@ -39,7 +43,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,               # True biar kelihatan log; ganti False kalau mau silent
+    console=True,               # tetap True: dipakai CLI; GUI tetap keluar normal
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

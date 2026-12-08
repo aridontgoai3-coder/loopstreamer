@@ -90,19 +90,50 @@ def probe_video(path: str) -> dict:
     }
 
 
-def detect_encoders() -> dict:
-    """Cek encoder hardware yang tersedia di mesin ini."""
+_ENC_CACHE = None
+
+def _probe_encoder(name: str) -> bool:
+    """Uji NYATA: encode 1 frame pakai encoder ini. Return True kalau sukses.
+
+    Penting: `ffmpeg -encoders` cuma daftar nama — hardware bisa nggak ada
+    walau namanya terdaftar. Satu-satunya bukti valid = coba encode.
+    """
+    extra = []
+    if name == "h264_vaapi":
+        extra = ["-vaapi_device", "/dev/dri/renderD128", "-vf", "format=nv12,hwupload"]
+    cmd = [FFMPEG, "-hide_banner", "-loglevel", "error",
+           "-f", "lavfi", "-i", "testsrc=duration=0.1:size=256x144:rate=10"]
+    cmd += extra + ["-c:v", name, "-frames:v", "1", "-f", "null", "-"]
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=15, **_no_window_kwargs())
+        return p.returncode == 0
+    except Exception:
+        return False
+
+
+def detect_encoders(force: bool = False) -> dict:
+    """Cek encoder yang BENAR-BENAR jalan di mesin ini (uji nyata, bukan daftar)."""
+    global _ENC_CACHE
+    if _ENC_CACHE is not None and not force:
+        return _ENC_CACHE
     try:
         out = subprocess.check_output([FFMPEG, "-hide_banner", "-encoders"],
                                       stderr=subprocess.STDOUT, **_no_window_kwargs()).decode()
     except Exception:
         out = ""
-    return {
-        "nvenc": "h264_nvenc" in out,
-        "qsv":   "h264_qsv" in out,
-        "vaapi": "h264_vaapi" in out,
-        "x264":  "libx264" in out,
-    }
+    res = {}
+    for key, enc in (("nvenc", "h264_nvenc"), ("qsv", "h264_qsv"),
+                     ("vaapi", "h264_vaapi"), ("x264", "libx264")):
+        # x264 selalu software → cuma butuh terdaftar; sisanya uji nyata
+        if enc not in out:
+            res[key] = False
+        elif key == "x264":
+            res[key] = True
+        else:
+            res[key] = _probe_encoder(enc)
+    _ENC_CACHE = res
+    return res
 
 
 def pick_encoder(requested: str, res: str, fps: int) -> tuple[str, list[str]]:
