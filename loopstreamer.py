@@ -180,6 +180,14 @@ class Channel:
     loop_transition_ms: int = 2000
     fit: str = "pad"
     gop: int = 0            # 0 = auto (2*fps)
+    # --- overlay (dari fitur Bang-Stream) ---
+    overlay_text: Optional[str] = None      # teks pojok
+    overlay_image: Optional[str] = None     # path PNG/gambar
+    overlay_pos: str = "br"                 # tl|tr|bl|br
+    overlay_fontsize: int = 24
+    overlay_opacity: float = 1.0
+    # --- monitor ---
+    stats_interval: int = 0                 # 0 = nol; >0 = cetak stats tiap N detik
 
     def url(self) -> str:
         base = self.rtmp_url or PLATFORMS.get(self.platform, "")
@@ -206,13 +214,22 @@ def build_ffmpeg(ch: Channel, probe: dict) -> list[str]:
         vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black")
 
+    # overlay (fitur Bang-Stream): teks + gambar di pojok
+    overlay_fc, overlay_input = _build_overlay_complex(ch)
+
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "warning",
            "-re", "-stream_loop", "-1", "-i", ch.video]
+    if overlay_input:
+        cmd += ["-i", overlay_input]
 
     # audio: playlist (concat + crossfade) atau single file
     audio_src = None
+    audio_fc = ""
+    audio_label = None
     if ch.audio_playlist and len(ch.audio_playlist) > 1 and ch.loop_transition_ms > 0:
-        cmd = _build_crossfade_audio(cmd, ch)
+        # start_idx: lagu mulai dari input 1, atau 2 kalau ada overlay_image di input 1
+        a_start = 2 if (overlay_input and ch.overlay_image) else 1
+        cmd, audio_fc, audio_label = _build_crossfade_audio(cmd, ch, a_start)
         audio_src = "crossfade"
     elif ch.audio_playlist:
         listfile = _write_concat(ch.audio_playlist)
@@ -222,24 +239,43 @@ def build_ffmpeg(ch: Channel, probe: dict) -> list[str]:
         cmd += ["-stream_loop", "-1", "-i", ch.audio]
         audio_src = "file"
 
-    # map
-    cmd += ["-map", "0:v:0"]
+    # --- filter graph: gabung overlay + crossfade jadi SATU -filter_complex ---
+    fc_parts = []
+    if overlay_fc:
+        vf_full = f"[0:v]{vf}[vbase]"
+        ov = overlay_fc.replace("[0:v]", "[vbase]", 1)
+        fc_parts.append(vf_full + ";" + ov)
+        vlabel = "[vout]" if ch.overlay_text else "[v1]"
+    else:
+        fc_parts.append(f"[0:v]{vf}[vout]")
+        vlabel = "[vout]"
+    if audio_fc:
+        fc_parts.append(audio_fc)
+
+    use_fc = bool(overlay_fc) or bool(audio_fc)
+
+    if use_fc:
+        cmd += ["-filter_complex", ";".join(fc_parts)]
+        cmd += ["-map", vlabel]
+    else:
+        cmd += ["-map", "0:v:0"]
+
+    # --- map audio ---
     if audio_src == "crossfade":
-        # filter acrossfade menghasilkan label terakhir a{n-1}
-        last = f"a{len(ch.audio_playlist)-1}"
-        cmd += ["-map", f"[{last}]"]
-    elif audio_src:
+        cmd += ["-map", audio_label]
+    elif audio_src in ("playlist", "file"):
         cmd += ["-map", "1:a:0"]
     elif probe.get("has_audio"):
         cmd += ["-map", "0:a:0"]
 
-    # filter video + encoder args
+    # --- video encoder ---
     if enc_name == "h264_vaapi":
-        # vaapi butuh hwupload setelah scale; gabung dalam satu -vf
-        cmd += ["-vaapi_device", "/dev/dri/renderD128",
-                "-vf", f"{vf},format=nv12,hwupload", "-c:v", "h264_vaapi"]
+        cmd += ["-vaapi_device", "/dev/dri/renderD128", "-c:v", "h264_vaapi"]
+        if not overlay_fc:
+            # vaapi butuh format=nv12+hwupload setelah scale; gabung ke chain fc
+            cmd = cmd  # vf sudah masuk [vout] chain
     else:
-        cmd += list(enc_args) + ["-vf", vf]
+        cmd += list(enc_args)
 
     cmd += ["-r", str(ch.fps), "-g", str(gop), "-keyint_min", str(gop),
             "-b:v", ch.bitrate, "-maxrate", ch.bitrate, "-bufsize",
@@ -254,8 +290,58 @@ def build_ffmpeg(ch: Channel, probe: dict) -> list[str]:
     return cmd
 
 
+OVERLAY_POS = {
+    # margin 20px — dua varian: drawtext (t=teks) vs overlay (g=gambar)
+    # drawtext: w/h = ukuran video, tw/th = ukuran teks
+    # overlay : W/H = ukuran video, w/h  = ukuran gambar
+    "tl": {"t": ("20", "20"),        "g": ("20", "20")},
+    "tr": {"t": ("w-tw-20", "20"),   "g": ("W-w-20", "20")},
+    "bl": {"t": ("20", "h-th-20"),   "g": ("20", "H-h-20")},
+    "br": {"t": ("w-tw-20", "h-th-20"), "g": ("W-w-20", "H-h-20")},
+}
+
+
+def _drawtext_escape(s: str) -> str:
+    """Escape karakter khusus drawtext ffmpeg."""
+    for a, b in (("\\", "\\\\"), (":", "\\:"), ("'", "\\'"), ("%", "\\%")):
+        s = s.replace(a, b)
+    return s
+
+
+def _build_overlay_complex(ch) -> tuple:
+    """Bangun filter_complex overlay. Return (filter_str, extra_input|None).
+
+    Dipakai saat ada overlay_text/overlay_image. Base video = [0:v].
+    """
+    if not (ch.overlay_text or (ch.overlay_image and os.path.exists(ch.overlay_image))):
+        return "", None
+    pos = OVERLAY_POS.get(ch.overlay_pos, OVERLAY_POS["br"])
+    parts, extra_input = [], None
+
+    if ch.overlay_image and os.path.exists(ch.overlay_image):
+        extra_input = ch.overlay_image
+        alpha = max(0.0, min(1.0, ch.overlay_opacity))
+        gx, gy = pos["g"]
+        parts.append(f"[1:v]format=rgba,colorchannelmixer=aa={alpha},scale=iw/5:-1[ov]")
+        parts.append(f"[0:v][ov]overlay={gx}:{gy}[v1]")
+        last = "[v1]"
+    else:
+        last = "[0:v]"
+
+    if ch.overlay_text:
+        fs = int(ch.overlay_fontsize)
+        tx, ty = pos["t"]
+        txt = _drawtext_escape(ch.overlay_text)
+        parts.append(
+            f"{last}drawtext=text='{txt}':fontcolor=white:fontsize={fs}:"
+            f"box=1:boxcolor=black@0.5:boxborderw=8:x={tx}:y={ty}[vout]"
+        )
+        last = "[vout]"
+
+    return ";".join(parts), extra_input
+
+
 def _write_concat(paths: list) -> str:
-    import tempfile
     fd, p = tempfile.mkstemp(prefix="ls_concat_", suffix=".txt")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         for x in paths:
@@ -263,29 +349,26 @@ def _write_concat(paths: list) -> str:
     return p
 
 
-def _build_crossfade_audio(cmd: list, ch: Channel) -> list:
+def _build_crossfade_audio(cmd: list, ch: Channel, start_idx: int = 1) -> tuple:
     """Tambah input playlist + filter acrossfade berantai, loop tak terbatas.
 
-    Trik: input tiap lagu dengan -stream_loop -1 supaya kalau lagu habis sebelum
-    fade, dia auto-ulang. Lalu rangkai acrossfade berurutan (lagu1 xfade lagu2,
-    hasilnya xfade lagu3, ...) dan tutup gelung dengan xfade balik ke lagu1.
+    Args:
+        start_idx: index input ffmpeg pertama untuk lagu (1 kalau cuma video,
+                   2 kalau ada overlay_image di input 1).
+    Return (cmd, filter_str, last_label) — filter_str digabung caller dengan
+    filter overlay supaya cuma ada SATU -filter_complex.
     """
     n = len(ch.audio_playlist)
     fade_s = max(0.1, ch.loop_transition_ms / 1000.0)
-    # input semua lagu (loop -1 biar cukup panjang saat fade)
     for a in ch.audio_playlist:
         cmd += ["-stream_loop", "-1", "-i", a]
-    # filter: [1:a][2:a]acrossfade=d=..:c1=tri:c2=tri[a1];[a1][3:a]...dst
     parts = []
-    prev = "1:a"
+    prev = f"[{start_idx}:a]"
     for i in range(2, n + 1):
         out = f"a{i-1}"
-        parts.append(f"[{prev}][{i}:a]acrossfade=d={fade_s}:c1=tri:c2=tri[{out}]")
-        prev = out
-    filter_str = ";".join(parts)
-    # simpan ke tmp lalu sisipkan -filter_complex + -map (menggantikan -map 1:a:0)
-    cmd += ["-filter_complex", filter_str] if filter_str else []
-    return cmd
+        parts.append(f"{prev}[{start_idx + i - 1}:a]acrossfade=d={fade_s}:c1=tri:c2=tri[{out}]")
+        prev = f"[{out}]"
+    return cmd, ";".join(parts), f"[a{n-1}]"
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +387,22 @@ class Runner:
         print(f"[{self.ch.name}] mulai → {self.ch.url()}")
         print(f"[{self.ch.name}] cmd: {' '.join(cmd)}")
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, **_no_window_kwargs())
+
+    def stats_loop(self):
+        """Monitor: cetak stats tiap N detik (fitur Bang-Stream StreamMonitor)."""
+        iv = self.ch.stats_interval
+        if not iv or iv <= 0:
+            return
+        t0 = time.time()
+        while not self.stop and self.proc and self.proc.poll() is None:
+            time.sleep(iv)
+            if self.stop or not self.proc or self.proc.poll() is not None:
+                break
+            up = int(time.time() - t0)
+            # uptime + pid + status
+            print(f"[{self.ch.name}] ⏱ uptime={up}s pid={self.proc.pid} "
+                  f"status={'LIVE' if self.proc.poll() is None else 'STOP'} "
+                  f"reconnect={self.attempt}")
 
     def wait_loop(self):
         """Pantau proses; auto-restart kalau mati (auto-reconnect)."""
@@ -361,6 +460,12 @@ def cmd_run(args):
             bitrate=args.bitrate,
             encoder=args.encoder,
             fit=args.fit,
+            overlay_text=getattr(args, "overlay_text", None),
+            overlay_image=getattr(args, "overlay_image", None),
+            overlay_pos=getattr(args, "overlay_pos", "br"),
+            overlay_fontsize=getattr(args, "overlay_fontsize", 24),
+            overlay_opacity=getattr(args, "overlay_opacity", 1.0),
+            stats_interval=getattr(args, "stats", 0),
         )]
     if not channels:
         print("nol channel dikonfigurasi"); sys.exit(1)
@@ -384,6 +489,11 @@ def cmd_run(args):
 
     for r in runners:
         r.start()
+    # stats thread per channel (kalau stats_interval di-set)
+    import threading
+    for r in runners:
+        if r.ch.stats_interval and r.ch.stats_interval > 0:
+            threading.Thread(target=r.stats_loop, daemon=True).start()
     while True:
         for r in runners:
             if r.proc and r.proc.poll() is not None:
@@ -428,6 +538,12 @@ def main():
     pr.add_argument("--bitrate", default="4000k")
     pr.add_argument("--encoder", default="auto", choices=["auto", "nvenc", "qsv", "vaapi", "x264"])
     pr.add_argument("--fit", default="pad", choices=["pad", "stretch", "crop"])
+    pr.add_argument("--overlay-text", help="teks overlay di pojok video")
+    pr.add_argument("--overlay-image", help="path gambar overlay (PNG)")
+    pr.add_argument("--overlay-pos", default="br", choices=["tl", "tr", "bl", "br"])
+    pr.add_argument("--overlay-fontsize", type=int, default=24)
+    pr.add_argument("--overlay-opacity", type=float, default=1.0)
+    pr.add_argument("--stats", type=int, default=0, help="cetak stats tiap N detik (0=off)")
     pr.set_defaults(func=cmd_run)
 
     pp = sub.add_parser("probe", help="analisa file video")

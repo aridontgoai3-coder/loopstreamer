@@ -108,7 +108,7 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Loop Streamer — 24/7 RTMP")
-        self.geometry("760x680")
+        self.geometry("780x780")
         self.proc = None
         self._build()
         self._refresh_engine()
@@ -176,6 +176,33 @@ class App(ctk.CTk):
         self.opt_enc = ctk.CTkOptionMenu(sub2, values=["auto", "nvenc", "qsv", "vaapi", "x264"], width=120)
         self.opt_enc.pack(side="left", padx=8)
 
+        # overlay text (fitur Bang-Stream)
+        ctk.CTkLabel(frm, text="Overlay teks").grid(row=7, column=0, sticky="w", padx=8, pady=6)
+        subo = ctk.CTkFrame(frm, fg_color="transparent")
+        subo.grid(row=7, column=1, sticky="w", padx=4)
+        self.e_ovtext = ctk.CTkEntry(subo, width=200, placeholder_text="LIVE NOW (opsional)")
+        self.e_ovtext.pack(side="left")
+        self.opt_ovpos = ctk.CTkOptionMenu(subo, values=["tl", "tr", "bl", "br"], width=70)
+        self.opt_ovpos.set("br")
+        self.opt_ovpos.pack(side="left", padx=6)
+        self.e_ovsize = ctk.CTkEntry(subo, width=60, placeholder_text="24")
+        self.e_ovsize.insert(0, "24")
+        self.e_ovsize.pack(side="left")
+
+        # overlay gambar
+        ctk.CTkLabel(frm, text="Overlay gambar").grid(row=8, column=0, sticky="w", padx=8, pady=6)
+        subi = ctk.CTkFrame(frm, fg_color="transparent")
+        subi.grid(row=8, column=1, sticky="w", padx=4)
+        self.e_ovimg = ctk.CTkEntry(subi, width=340, placeholder_text="C:/logo.png (opsional)")
+        self.e_ovimg.pack(side="left")
+        ctk.CTkButton(subi, text="Pilih", width=70, command=self._pick_overlay_img).pack(side="left", padx=4)
+
+        # stats interval
+        ctk.CTkLabel(frm, text="Monitor stats (detik)").grid(row=9, column=0, sticky="w", padx=8, pady=6)
+        self.e_stats = ctk.CTkEntry(frm, width=80, placeholder_text="0 = off")
+        self.e_stats.insert(0, "15")
+        self.e_stats.grid(row=9, column=1, sticky="w", padx=4, pady=6)
+
         # tombol aksi
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.pack(fill="x", **pad)
@@ -231,6 +258,12 @@ class App(ctk.CTk):
         if p:
             self.e_audio.delete(0, "end"); self.e_audio.insert(0, p)
 
+    def _pick_overlay_img(self):
+        p = filedialog.askopenfilename(title="Pilih gambar overlay",
+                                       filetypes=[("Gambar", "*.png *.jpg *.jpeg *.webp"), ("Semua", "*.*")])
+        if p:
+            self.e_ovimg.delete(0, "end"); self.e_ovimg.insert(0, p)
+
     def _values(self) -> dict:
         return {
             "video": self.e_video.get().strip(),
@@ -242,41 +275,32 @@ class App(ctk.CTk):
             "fps": int(self.e_fps.get().strip() or 30),
             "bitrate": self.e_bitrate.get().strip() or "4000k",
             "encoder": self.opt_enc.get(),
+            "overlay_text": self.e_ovtext.get().strip() or None,
+            "overlay_image": self.e_ovimg.get().strip() or None,
+            "overlay_pos": self.opt_ovpos.get(),
+            "overlay_fontsize": int(self.e_ovsize.get().strip() or 24),
+            "stats_interval": int(self.e_stats.get().strip() or 0),
             "name": "gui-channel",
         }
 
     def _build_cmd(self, v: dict) -> list:
-        base = PLATFORMS.get(v["platform"], "")
-        url = (v["rtmp_url"] or base).rstrip("/")
-        target = f"{url}/{v['stream_key']}"
-        cmd = [FFMPEG, "-hide_banner", "-loglevel", "warning", "-re",
-               "-stream_loop", "-1", "-i", v["video"]]
-        if v["audio"]:
-            cmd += ["-stream_loop", "-1", "-i", v["audio"]]
-        cmd += ["-map", "0:v:0"]
-        if v["audio"]:
-            cmd += ["-map", "1:a:0"]
-        w, h = (v["resolution"].split("x") + ["720"])[:2]
-        vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"
-        enc = v["encoder"]
-        avail = detect_encoders()
-        if enc == "auto":
-            enc = "nvenc" if avail["nvenc"] else ("qsv" if avail["qsv"] else ("vaapi" if avail["vaapi"] else "x264"))
-        if enc == "nvenc":
-            cmd += ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "cbr", "-pix_fmt", "yuv420p"]
-        elif enc == "qsv":
-            cmd += ["-c:v", "h264_qsv", "-preset", "veryfast", "-pix_fmt", "nv12"]
-        elif enc == "vaapi":
-            vf += ",format=nv12,hwupload"
-            cmd += ["-vaapi_device", "/dev/dri/renderD128", "-c:v", "h264_vaapi"]
-        else:
-            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
-        gop = v["fps"] * 2
-        cmd += ["-vf", vf, "-r", str(v["fps"]), "-g", str(gop), "-keyint_min", str(gop),
-                "-b:v", v["bitrate"], "-maxrate", v["bitrate"], "-bufsize", "8000k",
-                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-                "-f", "flv", "-flvflags", "no_duration_filesize", target]
-        return cmd
+        """Pakai builder dari core (nol duplikasi) — dukung overlay + crossfade + stats."""
+        from loopstreamer import Channel, build_ffmpeg
+        ch = Channel(
+            name=v["name"], video=v["video"], audio=v["audio"],
+            platform=v["platform"], rtmp_url=v["rtmp_url"],
+            stream_key=v["stream_key"], resolution=v["resolution"],
+            fps=v["fps"], bitrate=v["bitrate"], encoder=v["encoder"],
+            overlay_text=v.get("overlay_text"), overlay_image=v.get("overlay_image"),
+            overlay_pos=v.get("overlay_pos", "br"),
+            overlay_fontsize=v.get("overlay_fontsize", 24),
+            stats_interval=v.get("stats_interval", 0),
+        )
+        try:
+            probe = probe_video(v["video"])
+        except Exception:
+            probe = {"has_audio": True}
+        return build_ffmpeg(ch, probe)
 
     def _do_probe(self):
         v = self.e_video.get().strip()

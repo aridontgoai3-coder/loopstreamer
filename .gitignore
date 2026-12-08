@@ -6,3 +6,6 @@ build/
 test/video.mp4
 test/*.mp3
 test/*.log
+loopstreamer-win-portable*.zip
+v101.zip
+*.zip

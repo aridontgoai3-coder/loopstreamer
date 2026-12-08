@@ -13,6 +13,10 @@
       "encoder": "auto",
       "loop_transition_ms": 2000,
       "fit": "pad",
+      "overlay_text": "LIVE 24/7",
+      "overlay_pos": "br",
+      "overlay_fontsize": 28,
+      "stats_interval": 30,
       "comment": "stream_key dari YouTube Studio > Go Live > Stream key"
     },
     {
@@ -25,7 +29,10 @@
       "fps": 30,
       "bitrate": "3500k",
       "encoder": "auto",
-      "fit": "pad"
+      "fit": "pad",
+      "overlay_image": "C:\\logo\\watermark.png",
+      "overlay_pos": "tr",
+      "overlay_opacity": 0.85
     }
   ]
 }
