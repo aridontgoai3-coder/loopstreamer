@@ -24,8 +24,19 @@ jobs:
       - name: Install deps (PyInstaller + customtkinter GUI)
         run: python -m pip install --upgrade pip pyinstaller customtkinter
 
-      - name: Build exe
+      - name: Build exe dual GUI windowed + CLI console
         run: python -m PyInstaller --clean --noconfirm loopstreamer.spec
+
+      - name: Verifikasi exe hasil build
+        shell: pwsh
+        run: |
+          Write-Host "=== isi dist/ ==="
+          Get-ChildItem dist\ | Select-Object Name,Length | Format-Table -AutoSize
+          if (-not (Test-Path dist\loopstreamer.exe))     { throw "loopstreamer.exe (GUI) TIDAK ada" }
+          if (-not (Test-Path dist\loopstreamer-cli.exe)) { throw "loopstreamer-cli.exe TIDAK ada" }
+          $gui = (Get-Item dist\loopstreamer.exe).Length
+          Write-Host "GUI exe size: $gui byte"
+          if ($gui -lt 5000000) { throw "loopstreamer.exe terlalu kecil ($gui) - kemungkinan build gagal" }
 
       - name: Download ffmpeg + ffprobe (multi-source, portable)
         shell: pwsh

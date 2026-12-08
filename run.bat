@@ -10,8 +10,9 @@ REM   run.bat run --config channels.json
 setlocal
 cd /d "%~dp0"
 
-REM kalau loopstreamer.exe ada di folder ini, pakai itu (portable package)
-set EXE=%~dp0loopstreamer.exe
+REM exe GUI (windowed, nol console) + exe CLI (console)
+set EXEGUI=%~dp0loopstreamer.exe
+set EXECLI=%~dp0loopstreamer-cli.exe
 
 REM fallback: python + script sumber
 set PY=python
@@ -20,20 +21,22 @@ where py >nul 2>nul && if "%PY%"=="python" set "PY=py"
 
 REM --- CLI mode (ada argumen) ---
 if not "%~1"=="" (
-  if exist "%EXE%" (
-    "%EXE%" %*
+  if exist "%EXECLI%" (
+    "%EXECLI%" %*
+  ) else if exist "%EXEGUI%" (
+    "%EXEGUI%" %*
   ) else (
-    "%PY%" loopstreamer_launcher.py %*
+    "%PY%" loopstreamer.py %*
   )
   goto :end
 )
 
 REM --- GUI mode (dobel-klik, nol argumen) ---
-if exist "%EXE%" (
-  echo [run] buka GUI...
-  "%EXE%"
+if exist "%EXEGUI%" (
+  REM exe windowed: jalankan lewat start biar console run.bat langsung lepas
+  start "" "%EXEGUI%"
 ) else (
-  echo [run] buka GUI (mode python)...
+  echo [run] buka GUI ^(mode python^)...
   "%PY%" loopstreamer_launcher.py
   if errorlevel 1 (
     echo.

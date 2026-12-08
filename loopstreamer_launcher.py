@@ -52,8 +52,27 @@ def main():
             app = App()
             app.mainloop()
         except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
             print(f"\nGUI gagal start: {e}")
-            import traceback; traceback.print_exc()
+            print(tb)
+            # Windowed exe nol punya console → tampilkan dialog biar user lihat errornya
+            try:
+                import tkinter as _tk
+                from tkinter import messagebox as _mb
+                _r = _tk.Tk(); _r.withdraw()
+                _mb.showerror("Loop Streamer — GUI gagal start",
+                              f"{e}\n\n{tb[-800:]}")
+                _r.destroy()
+            except Exception:
+                pass
+            # tulis juga ke file log sebelah exe
+            try:
+                import pathlib
+                base = pathlib.Path(sys.executable).parent if getattr(sys, "frozen", False) else pathlib.Path(__file__).parent
+                (base / "loopstreamer-error.log").write_text(tb, encoding="utf-8")
+            except Exception:
+                pass
             _pause_if_needed()
             sys.exit(1)
 
